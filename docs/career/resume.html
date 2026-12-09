@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shapoor Mardani — Python / Backend Developer</title>
+<style>
+  @page { size: A4; margin: 13mm 14mm 12mm 14mm; }
+  :root {
+    --ink: #14161a;
+    --muted: #4a4f57;
+    --rule: #d8dbe1;
+    --accent: #8a6410;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif;
+    color: var(--ink);
+    font-size: 9.5pt;
+    line-height: 1.36;
+  }
+  h1 { font-size: 19pt; margin: 0 0 1.4mm; letter-spacing: 0.2pt; }
+  .role { font-size: 10.6pt; color: var(--accent); font-weight: 700; margin-bottom: 1.5mm; }
+  .contact { font-size: 9.2pt; color: var(--muted); margin-bottom: 5mm; }
+  .contact a { color: var(--muted); text-decoration: none; }
+  h2 {
+    font-size: 8.8pt; text-transform: uppercase; letter-spacing: 1pt;
+    color: var(--muted); margin: 4mm 0 1.6mm; padding-bottom: 0.8mm;
+    border-bottom: 1px solid var(--rule);
+  }
+  p { margin: 0 0 2.4mm; }
+  ul { margin: 0 0 2.4mm 4.6mm; padding: 0; }
+  li { margin-bottom: 0.9mm; }
+  .job-title { font-size: 11pt; font-weight: 700; margin: 0; }
+  .job-meta { font-size: 9.2pt; color: var(--muted); margin-bottom: 2mm; }
+  .skills { width: 100%; border-collapse: collapse; font-size: 9.6pt; }
+  .skills th {
+    text-align: left; vertical-align: top; width: 30mm; padding: 1.1mm 3mm 1.1mm 0;
+    font-weight: 700; color: var(--ink);
+  }
+  .skills td { vertical-align: top; padding: 1.1mm 0; }
+  .small { font-size: 9.2pt; color: var(--muted); }
+  a { color: var(--ink); }
+</style>
+</head>
+<body>
+
+<h1>Shapoor Mardani</h1>
+<div class="role">Python / Backend Developer · Django · Local AI and RAG Systems</div>
+<div class="contact">
+  GitHub: github.com/kingshp2002 &nbsp;·&nbsp; DevAI: github.com/kingshp2002/devai
+</div>
+
+<h2>Summary</h2>
+<p>
+  Backend developer focused on Python and Django. I build systems that run on small
+  hardware and stay understandable: clear modules, typed boundaries, real tests, and a
+  safety layer around anything that writes or executes. Currently working on local AI:
+  an offline coding assistant with retrieval, approval gates and verified edits.
+</p>
+
+<h2>Technical skills</h2>
+<table class="skills">
+  <tr><th>Languages</th><td>Python, TypeScript, SQL, Bash</td></tr>
+  <tr><th>Backend</th><td>Django, Django REST Framework, FastAPI, REST API design, SSE</td></tr>
+  <tr><th>AI engineering</th><td>Ollama, local LLM inference, RAG (chunking, embeddings, retrieval), JSON-schema output contracts, evaluation harnesses</td></tr>
+  <tr><th>Data</th><td>PostgreSQL, SQLite, schema design, migrations, query optimisation</td></tr>
+  <tr><th>Frontend</th><td>React, TypeScript, Vite</td></tr>
+  <tr><th>Tooling</th><td>Git, GitHub Actions, Docker, Linux, pytest, Ruff</td></tr>
+  <tr><th>Engineering</th><td>Layered architecture, testing strategy, code review, technical writing</td></tr>
+</table>
+
+<h2>Selected project</h2>
+<p class="job-title">DevAI — offline AI coding assistant</p>
+<p class="job-meta">Python · TypeScript · SQLite · Ollama · React · 2026 · github.com/kingshp2002/devai</p>
+<p>
+  A local coding assistant that indexes a repository, answers with file and line
+  citations, and proposes edits that are never applied without approval.
+</p>
+<ul>
+  <li>Built the full stack: project scanner, import graph, incremental RAG index, agent
+      workflow, quality gate, CLI and React web interface over one engine.</li>
+  <li>Designed a twelve-stage coding workflow (plan, diff, approve, checkpoint, apply,
+      verify, repair, report). A failed verification restores the file byte-for-byte.</li>
+  <li>Added a safety layer: READ / WRITE / EXEC / DANGEROUS permissions, approval prompts
+      with deny-by-timeout, audit log, file snapshots and git checkpoints.</li>
+  <li>Kept the runtime small: three Python dependencies, a stdlib HTTP server, and a
+      measured footprint of ~48 MB for Python and 560 MB for the model while active.</li>
+  <li>Wrote 256 automated tests and a lint configuration; the suite needs no model, no
+      network and no clock, so CI runs it unchanged on Python 3.11 and 3.12.</li>
+  <li>Measured the system instead of guessing: 22.3 tokens/s and 0.56 s to first token on
+      a CPU-only i5-13420H laptop with 6.9 GiB of RAM.</li>
+  <li>Built a benchmark harness that judges model output by running real Django checks.
+      Published the honest result: a 0.5B model verifies 2–3 of 9 tasks.</li>
+</ul>
+
+<h2>Working style</h2>
+<ul>
+  <li>Small modules with typed boundaries; a safety layer around anything that writes or executes.</li>
+  <li>Numbers from a benchmark on the machine, with the method written down.</li>
+  <li>Architecture, trade-offs, known limits and deployment steps live in the repository.</li>
+</ul>
+
+<h2>Languages</h2>
+<p class="small">Persian — native &nbsp;·&nbsp; English — professional working proficiency
+  (technical writing and reading)</p>
+
+</body>
+</html>
