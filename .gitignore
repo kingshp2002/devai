@@ -1,0 +1,36 @@
+# --- secrets ---
+.env
+.env.*
+!.env.example
+
+# --- python ---
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# --- devai runtime data (models, db, logs, reports) ---
+data/
+!.gitkeep
+
+# --- local binaries / downloads (ollama tarball, extracted runtime) ---
+.tools/
+*.tar.zst
+*.tar.gz
+# Ollama runtime extracted into the repo root by a manual `tar -xf`
+/bin/
+/lib/
+
+# --- frontend ---
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+
+# --- editor / agent scratch ---
+.vscode/
+.freebuff/
+
+# --- release artifacts ---
+/release/

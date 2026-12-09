@@ -1,0 +1,7 @@
+"""Root URL configuration for the benchmark project."""
+
+from django.urls import include, path
+
+urlpatterns = [
+    path("api/", include("shop.urls")),
+]
