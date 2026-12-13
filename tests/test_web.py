@@ -135,9 +135,14 @@ def _wait_for(predicate, *, timeout: float = 15.0):
     raise AssertionError("condition not met before timeout")
 
 
-def _finish_task(base: str, task_id: str, *, approve: bool = True, limit: int = 8):
-    """Answer each approval request (EXEC for baseline tests, WRITE for the edit)."""
-    for _ in range(limit * 20):
+def _finish_task(base: str, task_id: str, *, approve: bool = True, timeout: float = 45.0):
+    """Answer each approval request (EXEC for baseline tests, WRITE for the edit).
+
+    The deadline is wall-clock, not a loop count: a loaded machine makes the two
+    pytest runs slower, and that must not be reported as a stuck task.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         state = _call(base, "GET", f"/api/tasks/{task_id}")[1]
         if state["status"] not in {"queued", "running"}:
             return state

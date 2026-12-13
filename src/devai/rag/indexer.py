@@ -101,6 +101,8 @@ def index_project(
             text = read_text_file(path, max_bytes=settings.max_file_kb * 1024)
         except (ValueError, OSError) as exc:
             report.skipped += 1
+            if store.delete_document(rel):
+                report.removed += 1
             store.record_error(rel, str(exc))
             continue
 
@@ -113,6 +115,10 @@ def index_project(
         )
         if not chunks:
             report.skipped += 1
+            # The file changed but has no retrievable text: drop the old chunks
+            # instead of serving content that no longer exists on disk.
+            if store.delete_document(rel):
+                report.removed += 1
             continue
 
         try:
@@ -122,6 +128,7 @@ def index_project(
                 vectors.extend(embedder.embed([chunk.content for chunk in batch]))
         except Exception as exc:  # embedding backend failure is per-file
             report.skipped += 1
+            store.delete_document(rel)
             store.record_error(rel, str(exc))
             report.errors.append(f"{rel}: {exc}")
             continue

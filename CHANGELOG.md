@@ -6,6 +6,33 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Release
+
+- Release 0.1.0 archive rebuilt from the hardened tree: 337 tests, schema v2,
+  one plain-argv shell path, honest run outcomes. Verified by a clean install
+  in an empty directory (Python 3.12, fresh venv, fresh database, frontend
+  build, web server, healthcheck). See `docs/production-readiness.md` §8.
+
+### Security
+
+- Commands are parsed once into an argv list and that same list runs with
+  `shell=False`; redirection, pipes, `;`, `&&`, backticks, `$(...)`, `${...}`,
+  multi-line input, absolute executable paths and `FOO=1 cmd` are refused.
+- Project text (README, retrieved code, memory) is wrapped in
+  `UNTRUSTED-PROJECT-DATA` blocks and the system prompt says it is data;
+  injection-like lines are detected and named in the audit log.
+- File writes use an atomic replace; `python_exec` removes its snippet and
+  kills the process group on timeout.
+
+### Fixed
+
+- A `done` status is no longer possible without verification: `verified` needs a
+  real passing check, and every run reports an explicit `outcome`.
+- The model stream has an idle timeout and a total deadline, and a retry never
+  re-sends a request that already emitted tokens.
+- Documents are keyed by `(root, path)` (schema version 2, migrated in place),
+  stale chunks are removed, and large-file windows really overlap.
+
 ### Added
 
 - English `README.md` for an international audience; the Persian guide is now

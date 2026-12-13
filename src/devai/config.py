@@ -44,7 +44,10 @@ class Settings(BaseSettings):
     top_p: float = 0.9
     max_tokens: int = 512
     keep_alive: str = "5m"
+    #: Hard wall-clock limit for one generation (streaming included).
     request_timeout: float = Field(default=180.0, gt=0)
+    #: Max silence between two stream chunks before the generation is abandoned.
+    stream_idle_timeout: float = Field(default=120.0, gt=0)
     # Retries for transient transport failures (never for a rejected payload).
     max_retries: int = Field(default=2, ge=0, le=5)
     retry_backoff: float = Field(default=1.5, gt=0)

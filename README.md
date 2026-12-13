@@ -10,7 +10,7 @@ Ask questions about your codebase, get cited answers, and let an agent propose e
 that nothing applies until you approve them.
 
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white)](#technical-stack)
-[![Tests](https://img.shields.io/badge/tests-256%20passed-2ea44f)](#testing)
+[![Tests](https://img.shields.io/badge/tests-337%20passed-2ea44f)](#testing)
 [![Ruff](https://img.shields.io/badge/lint-ruff%20clean-2ea44f)](https://docs.astral.sh/ruff/)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Model](https://img.shields.io/badge/model-qwen2.5--coder%3A0.5b-f2c14e)](docs/model-selection.md)
@@ -86,7 +86,7 @@ DevAI attacks the three problems directly:
 | Memory | Conversations, project facts, technical knowledge in SQLite |
 | CLI | 13 commands, from `chat` to `checkpoint` |
 | Web UI | Dashboard, streaming chat, explorer, diffs and approvals, history, settings |
-| Tests | 256 pytest tests, Ruff clean, TypeScript strict build |
+| Tests | 337 pytest tests, Ruff clean, TypeScript strict build |
 
 ## Architecture
 
@@ -208,7 +208,10 @@ The frontend has `react` and `react-dom` at runtime, and a build-time toolchain.
    JSON edit plan, validated by Pydantic and constrained by a JSON schema in
    the request.
 5. **Verify.** The quality gate runs real checks. Failures go back to the model
-   as repair input. Unrepaired changes roll back.
+   as repair input. Unrepaired changes roll back. A run is reported as `done`
+   only when a check actually ran and passed; the report also carries an
+   explicit `outcome` (`completed`, `verification_failed`, `no_changes`,
+   `approval_denied`, `execution_error`, `timeout`, `dry_run`).
 
 ## RAG architecture
 
@@ -227,8 +230,11 @@ flowchart LR
 
 - **Chunking** follows code structure, not fixed windows, so a retrieved block
   is usually a whole function.
-- **Incremental indexing** compares mtime and size; a re-run costs almost
-  nothing.
+- **Incremental indexing** compares a SHA-256 of each file; a re-run costs
+  almost nothing, and a file that becomes unreadable loses its old chunks
+  instead of serving stale text.
+- **One database, several projects.** A document is keyed by `(root, path)`, so
+  two checkouts that both contain `app.py` never overwrite each other.
 - **Citations** are exact line ranges in the source file, so an answer can be
   checked.
 - **Fallback embedding.** If `nomic-embed-text` is not installed, a local
@@ -250,6 +256,24 @@ DevAI talks to Ollama over HTTP on loopback.
 The model stays swappable: the provider contract in `src/devai/llm/base.py`
 does not assume Ollama.
 
+Streaming has a per-read idle timeout (`DEVAI_STREAM_IDLE_TIMEOUT`, default
+120 s) and a total wall-clock deadline; a transport retry never happens after
+tokens were emitted, so output is not duplicated. On an Ollama older than 0.5
+the JSON-schema `format` is downgraded to plain `json` with a warning.
+
+### Shell and untrusted content
+
+- The terminal tool runs **one plain command**. It is parsed with `shlex` into
+  an argv list, that list is classified and approved, and the same list is run
+  with `shell=False`. Pipes, redirection, `;`, `&&`, backticks, `$(...)`,
+  multi-line input, absolute executable paths (`/tmp/x/ls`) and environment
+  assignments are refused, not guessed at.
+- README files, retrieved code and memory notes are **data**. They are wrapped
+  in `<<<UNTRUSTED-PROJECT-DATA ...>>>` blocks, and the system prompt says not
+  to follow instructions inside them. Text that looks like an injection is
+  detected and named in the audit log. Permissions are plain Python, so no text
+  can grant an approval.
+
 ## Installation on Ubuntu / Linux
 
 Requirements: Python 3.12, `curl`, `zstd`. Node.js 20+ only if you build the
@@ -259,6 +283,11 @@ frontend. Ollama installs into `.tools/ollama` without `sudo`.
 sudo apt-get update
 sudo apt-get install -y python3.12 python3.12-venv curl git zstd unzstd
 
+# from the release archive (checksum lives next to it as .sha256)
+sha256sum -c devai-0.1.0.tar.gz.sha256
+tar -xzf devai-0.1.0.tar.gz -C ~/devai && cd ~/devai
+
+# or from a checkout
 git clone https://github.com/kingshp2002/devai.git
 cd devai
 
@@ -271,7 +300,7 @@ scripts/setup_ollama.sh                     # downloads and extracts Ollama (onc
 scripts/ollama_serve.sh                     # starts 127.0.0.1:11434
 .venv/bin/python -m devai models pull qwen2.5-coder:0.5b
 
-(cd web && npm ci && npm run build)         # optional: web UI bundle
+(cd web && npm ci && npm run build)         # only needed after frontend changes
 .venv/bin/python -m devai doctor            # environment check
 ```
 
@@ -377,13 +406,13 @@ diff appears, and nothing is written until you press **Approve**.
 
 ```bash
 .venv/bin/pip install -e ".[dev,bench]"   # bench is needed for the Django tests
-.venv/bin/python -m pytest -q             # 256 passed
+.venv/bin/python -m pytest -q             # 337 passed
 .venv/bin/python -m ruff check src tests scripts
 (cd web && npm run build)                 # tsc -b && vite build
 ```
 
 The suite does not call a model. Ollama, the clock and the network are not
-required, so CI runs the same commands. Last local run: **256 passed**,
+required, so CI runs the same commands. Last local run: **337 passed**,
 Ruff clean, bundle 177 kB JS / 12.5 kB CSS.
 
 ## Directory structure
@@ -407,7 +436,7 @@ devai/
 ├── web/             # React + TypeScript frontend (Vite)
 ├── scripts/         # setup, serve, healthcheck, benchmarks
 ├── benchmarks/      # disposable Django project used for real evaluation
-├── tests/           # 256 pytest tests
+├── tests/           # 337 pytest tests
 ├── docs/            # architecture, roadmap, model notes, API, deployment
 │   ├── assets/      # logo, screenshots
 │   └── career/      # resume

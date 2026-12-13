@@ -65,18 +65,38 @@ class QualityReport:
     def ok(self) -> bool:
         return not self.failed
 
+    @property
+    def ran(self) -> bool:
+        """Did at least one check really execute and pass?"""
+        return any(check.status == "pass" for check in self.checks)
+
+    @property
+    def verified(self) -> bool:
+        """Verified means: a check ran, none failed.
+
+        ``ok`` alone is not enough: a report whose checks were all skipped or
+        unavailable (no approval, no tool) is not evidence that the code works.
+        """
+        return not self.failed and self.ran
+
     def summary(self) -> str:
         counts: dict[str, int] = {}
         for check in self.checks:
             counts[check.status] = counts.get(check.status, 0) + 1
         parts = ", ".join(f"{count} {status}" for status, count in sorted(counts.items()))
-        verdict = "PASS" if self.ok else "FAIL"
+        if self.failed:
+            verdict = "FAIL"
+        elif self.ran:
+            verdict = "PASS"
+        else:
+            verdict = "NOT VERIFIED"
         return f"quality {verdict} ({parts})"
 
     def to_dict(self) -> dict[str, object]:
         return {
             "root": self.root,
             "ok": self.ok,
+            "verified": self.verified,
             "summary": self.summary(),
             "checks": [check.to_dict() for check in self.checks],
         }

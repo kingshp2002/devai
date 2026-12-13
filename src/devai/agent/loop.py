@@ -63,12 +63,24 @@ class AgentReport:
     citations: list[str] = field(default_factory=list)
     metrics: dict[str, Any] = field(default_factory=dict)
     steps_used: int = 0
+    #: What the run actually achieved.  The agent loop never verifies code, so
+    #: "completed" only ever means "a final answer was produced".
+    outcome: str = ""
+    #: True only when a verification step really ran; the loop has none.
+    verified: bool = False
+
+    @property
+    def failed_steps(self) -> int:
+        return sum(1 for step in self.steps if not step.ok)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "task": self.task,
             "answer": self.answer,
             "ok": self.ok,
+            "outcome": self.outcome,
+            "verified": self.verified,
+            "failed_steps": self.failed_steps,
             "error": self.error,
             "steps": [step.to_dict() for step in self.steps],
             "citations": self.citations,
@@ -194,6 +206,15 @@ class CodingAgent:
         if last_result is not None:
             report.metrics = last_result.metrics()
         report.citations = self._citations(report)
+        # A generated answer is not a successful task: an answer that ended with
+        # failed tool calls is reported as partial, and an answer produced after
+        # an error stays an error.
+        if not report.ok:
+            report.outcome = report.outcome or "execution_error"
+        elif report.failed_steps:
+            report.outcome = "partially_completed"
+        else:
+            report.outcome = "completed"
         self._emit("done", report.to_dict())
         return report
 

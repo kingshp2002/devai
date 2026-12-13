@@ -48,13 +48,15 @@ CREATE INDEX IF NOT EXISTS idx_knowledge_topic ON knowledge(topic);
 -- ------------------------------------------------------------------- RAG ----
 CREATE TABLE IF NOT EXISTS documents (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    path       TEXT NOT NULL UNIQUE,
+    path       TEXT NOT NULL,
     root       TEXT NOT NULL DEFAULT '',
     language   TEXT NOT NULL DEFAULT 'text',
     size_bytes INTEGER NOT NULL DEFAULT 0,
     mtime      REAL NOT NULL DEFAULT 0,
     sha256     TEXT NOT NULL DEFAULT '',
-    indexed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    indexed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    -- One relative path exists in every project, so the key includes the root.
+    UNIQUE(root, path)
 );
 CREATE INDEX IF NOT EXISTS idx_documents_root ON documents(root);
 

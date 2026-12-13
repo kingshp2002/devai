@@ -126,14 +126,16 @@ class VectorStore:
         self._conn.execute(
             "INSERT INTO documents(path, root, language, size_bytes, mtime, sha256)"
             " VALUES (?, ?, ?, ?, ?, ?)"
-            " ON CONFLICT(path) DO UPDATE SET root=excluded.root,"
+            " ON CONFLICT(root, path) DO UPDATE SET root=excluded.root,"
             " language=excluded.language, size_bytes=excluded.size_bytes,"
             " mtime=excluded.mtime, sha256=excluded.sha256,"
             " indexed_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')",
             (path, self.scope, language, size_bytes, mtime, sha256),
         )
         self._conn.commit()
-        row = self._conn.execute("SELECT id FROM documents WHERE path = ?", (path,)).fetchone()
+        row = self._conn.execute(
+            "SELECT id FROM documents WHERE path = ? AND root = ?", (path, self.scope)
+        ).fetchone()
         return int(row["id"])
 
     def delete_document(self, path: str) -> bool:

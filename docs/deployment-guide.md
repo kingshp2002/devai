@@ -45,10 +45,42 @@ Measured on the development machine (i5-13420H, 6.9 GiB RAM, CPU only):
 | Node.js | 18+ (build only) | 20 or 22 LTS |
 | Network | loopback only | loopback + SSH |
 
-Measured memory while working: Python ~48 MB peak, Ollama 836–951 MB peak,
-throughput 22.3 tok/s with `num_ctx=4096`, `num_thread=8`.
+Measured memory while working: Python ~48 MB peak, Ollama 1,088–1,546 MB peak,
+throughput 25.2 tok/s with `num_ctx=4096`, `num_thread=8`.
 
 ## 3. Installation
+
+### From the release archive (recommended)
+
+```bash
+# verify the file you received
+sha256sum -c release/devai-0.1.0.tar.gz.sha256
+
+# unpack and enter
+tar -xzf devai-0.1.0.tar.gz -C ~/devai && cd ~/devai
+
+# Python environment and configuration
+python3.12 -m venv .venv
+.venv/bin/pip install --upgrade pip
+.venv/bin/pip install -e ".[dev]"
+cp .env.example .env
+
+# Ollama runtime and model (the only step that downloads)
+scripts/setup_ollama.sh
+scripts/ollama_serve.sh
+.venv/bin/python -m devai models pull qwen2.5-coder:0.5b
+
+# the bundle is already in web/dist; rebuild only after frontend changes
+.venv/bin/python -m devai doctor
+scripts/healthcheck.sh
+```
+
+The archive contains no `.venv`, no `web/node_modules`, no `data/`, no model
+weights and no Ollama runtime. `scripts/healthcheck.sh` prints
+`RESULT healthy` when Python, the data dir, disk space, the web service, Ollama
+and the model are all usable.
+
+### From a source checkout
 
 ```bash
 # 1. system packages (needs sudo, once)

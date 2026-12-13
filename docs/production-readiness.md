@@ -1,6 +1,6 @@
 # DevAI production readiness
 
-Status date: 2026-12-08. Scope: the local build in this directory. Nothing is
+Status date: 2026-12-13. Scope: the local build in this directory. Nothing is
 deployed and no service is exposed.
 
 ## 1. Current status
@@ -18,7 +18,7 @@ quality on edit tasks (see §4) and the deliberate absence of remote access.
 | Engine (scan, RAG, tools, workflow, checkpoints) | complete, tested |
 | Local web UI (React + stdlib HTTP + SSE) | complete, tested |
 | Approvals (WRITE/EXEC) | enforced server-side, no auto-approve path |
-| Tests | 256 passed, `ruff` clean, frontend builds |
+| Tests | 337 passed, `ruff` clean, frontend builds |
 | Installation / startup scripts | present and exercised |
 | Deployment documentation | this file + `docs/deployment-guide.md` |
 | Remote/multi-user access | not supported by design |
@@ -29,7 +29,7 @@ All commands were run in this checkout; the exit status was checked.
 
 | Check | Command | Result |
 |---|---|---|
-| Unit/integration tests | `.venv/bin/python -m pytest` | **256 passed** in 50–125 s (wall clock depends on machine load), exit 0 |
+| Unit/integration tests | `.venv/bin/python -m pytest` | **337 passed** in ~120–260 s (wall clock depends on machine load), exit 0 |
 | Lint | `.venv/bin/python -m ruff check src tests scripts` | "All checks passed!", exit 0 |
 | Frontend build | `cd web && npm run build` | 40 modules, 177.28 kB JS (55.36 kB gzip), 12.55 kB CSS, exit 0 |
 | Health endpoint | `curl /api/health` | `200 {"ok": true, "service": "devai-web"}` |
@@ -76,15 +76,54 @@ rollback kept the workspace unchanged.
    `.gitignore` for the extracted Ollama runtime and build output,
    `scripts/healthcheck.sh`, and this deployment documentation.
 
+Audit round of 2026-12-13 (security, reliability and index correctness):
+
+7. **Two interpreters could disagree on a command (critical).** Validation used
+   regular expressions on the raw string while execution used a shell, so a
+   newline or a quoted operator could mean two different things. A quote-aware
+   scanner plus `shlex.split` now produce one argv list, and exactly that list
+   runs with `shell=False`. Redirection, pipes, `;`, `&&`, backticks, `$(...)`,
+   `${...}`, multi-line input, absolute executable paths and `FOO=1 cmd` are
+   refused before approval.
+8. **Executable-path masquerade (high).** `/tmp/evil/ls -la` was classified as
+   the read-only `ls`. A command name must now be a bare name; a path or `~` is
+   blocked, and an argument that names a secret file is blocked.
+9. **Prompt injection through project text (high).** README files, retrieved
+   code and memory notes were inserted as plain text. They are now wrapped in
+   `<<<UNTRUSTED-PROJECT-DATA>>>` blocks, the system prompt states the rule, and
+   injection-like lines are detected and named in the audit record. Approval
+   stays in Python, so no text can grant it.
+10. **"done" without verification (high).** A quality report whose checks were
+   all skipped counted as ok, so the workflow reported success without running
+   anything. `QualityReport.verified` now requires a real pass and no failure;
+   every exit path sets an explicit `outcome`, and the loop reports
+   `partially_completed` when a step failed.
+11. **Non-atomic writes (medium).** File writes and rollback now use a temporary
+   file, `fsync` and `os.replace`, so a crash cannot leave a half-written file.
+12. **Unbounded model stream (medium).** `timeout=None` could wait forever;
+   there is now a read-idle timeout and a total deadline. A retry no longer
+   re-sends a request whose tokens were already streamed, which used to
+   duplicate output. On Ollama < 0.5 the JSON-schema format is downgraded to
+   `json` with a warning instead of failing silently.
+13. **Python snippet leftovers (medium).** `python_exec` now deletes its snippet
+   on success, failure and timeout, and kills the whole process group on
+   timeout.
+14. **Index correctness (medium).** Documents were unique by `path` alone, so a
+   second project overwrote the first project's rows. The schema (version 2)
+   now keys documents by `(root, path)` with an in-place migration. A file that
+   becomes unreadable loses its stale chunks, and overlapping windows in large
+   files actually overlap (the tail was computed after the buffer was cleared).
+
 ## 4. Known limitations (measured, not hidden)
 
-- **Edit quality of the 0.5B model is low.** On the 9-task Django benchmark the
-  verified pass rate is 2–3 of 9 across runs (33% best). Read-only tasks
-  (`analyze`, `find_bug`) pass reliably; code-editing tasks pass 0–1 per run.
-  Migration creation passes 2 of 3. These are real measurements from
-  `data/reports/coding-benchmark-*.md`, not estimates.
-- **Speed.** ~22.3 tok/s on this CPU; one task takes 49–88 s, a chat answer
-  with retrieval can wait 10–15 s for the first token.
+- **Edit quality of the 0.5B model is low.** Two rounds before the audit
+  passed 3 of 18 runs (17%); two rounds after passed 2 of 18 (11%). The
+  difference is inside run-to-run noise, so the audit claims no quality gain.
+  Only read-only tasks (`analyze`, `find_bug`) passed in any round; every
+  code-editing task failed in both rounds. Real measurements from the four
+  runs, not estimates.
+- **Speed.** 25.2 tok/s generation on this CPU; one benchmark task took 54–85 s,
+  a chat answer with retrieval can wait 10–15 s for the first token.
 - **One task at a time.** A second task returns `409` while one is running.
 - **`migrate` is never run.** DevAI creates and inspects migrations only. The
   user runs `manage.py migrate`.
@@ -118,8 +157,13 @@ rollback kept the workspace unchanged.
 - Request bodies are capped at 1 MB; unknown routes → `404`; exceptions return
   `internal error: <type>` without a traceback.
 - Non-loopback bind is refused by `create_server()`.
-- Command execution runs without a shell through the existing tool sandbox;
-  dangerous commands are blocked before approval is even requested.
+- Command execution runs without a shell: one parsed argv list, classified and
+  run as the same list. Dangerous commands are blocked before approval is
+  requested.
+- Project text cannot act as an instruction: it is wrapped in data markers, the
+  system prompt says so, and permissions are decided in Python only.
+- A run says `done` only when a check really ran and passed; status, outcome and
+  the per-check results are separate fields.
 - No secret is written to the frontend: `/api/settings` exposes limits only.
 
 ## 7. How to re-run this audit
@@ -132,3 +176,67 @@ rollback kept the workspace unchanged.
 (cd web && npm run build)
 scripts/healthcheck.sh
 ```
+
+## 8. Release 0.1.0 — frozen on 2026-12-14
+
+This section lists only what was executed and observed. The archive is
+`release/devai-0.1.0.tar.gz`; its SHA256 is published next to it as
+`release/devai-0.1.0.tar.gz.sha256` (a hash cannot live inside the file it
+describes).
+
+### 8.1 Archive contents (verified by extracting it)
+
+| Check | Result |
+|---|---|
+| Entries | 202 |
+| Source, tests, scripts, docs, web source + `web/dist` | present |
+| New modules `security/untrusted.py`, `utils/atomic_io.py` | present |
+| New test files (shell, injection, outcomes, release security) | present |
+| `src/devai/db/schema.sql` (version 2) | present |
+| `.venv`, `web/node_modules`, `data/`, `*.db`, `*.gguf`, `.env`, model tarballs | absent |
+| `scripts/*.sh` executable bit | preserved (`-rwxrwxr-x`) |
+
+### 8.2 Clean installation (new directory, Python 3.12.3)
+
+| Step | Command | Result |
+|---|---|---|
+| Environment | `python3.12 -m venv .venv` | exit 0 |
+| Dependencies | `.venv/bin/pip install -e ".[dev,bench]"` | exit 0, 22 packages |
+| CLI startup | `.venv/bin/devai --help` | exit 0, all 12 subcommands listed |
+| Configuration | `cp .env.example .env` | loaded by `devai doctor` |
+| Database | `devai doctor` | `schema v2/2`, created on first run |
+| Frontend build | `npm ci && npm run build` | exit 0, 177.28 kB JS (55.36 kB gzip), 12.55 kB CSS |
+| Web startup | `python -m devai web` | listens on `127.0.0.1` only |
+| Health endpoint | `GET /api/health` | `200 {"ok": true, "service": "devai-web"}` |
+| Static app | `GET /` | `200` |
+| Persian README | `GET /api/file?path=README.fa.md` | `200`, 250 lines, Persian text, no BOM |
+| Healthcheck | `scripts/healthcheck.sh` | 8 checks OK, `RESULT healthy`, exit 0 |
+
+### 8.3 Classification for this release
+
+**Verified.** Shell argv execution without a shell; approval gate for WRITE and
+EXEC; path and symlink containment; secret-file refusal; atomic writes;
+checkpoint and rollback; honest `verified`/`outcome` reporting; snippet cleanup
+and process-group kill on timeout; Ollama idle timeout and no retry after
+tokens; prompt-injection wrapping for README, memory and retrieved chunks;
+`(root, path)` index isolation with the v1→v2 migration; 337 passing tests;
+clean archive install.
+
+**Experimental.** Code-editing success with `qwen2.5-coder:0.5b` (2 of 18 runs
+after hardening). Django migration generation. Targeted test selection. The
+JSON-schema `format` path depends on Ollama ≥ 0.5 (falls back to `json`).
+
+**Known limitations.** One coding task at a time; loopback only; no
+authentication or TLS; `migrate` is never run; GitHub read integration absent;
+single model.
+
+**Security limitations (residual risk).** Prompt-injection detection is
+pattern-based and can be evaded; it is *not* a security boundary. The real
+boundary is the Python-side policy, which no model text can change. A command
+the user approves is executed with the user's permissions and no OS sandbox.
+The web approval has no per-user identity; anyone who can reach the loopback
+port can answer it. Rollback restores files DevAI wrote and refuses files the
+user changed afterwards.
+
+**Model limitations.** 0.5B edit quality is the main gap. Read-only questions
+pass sometimes; code edits passed in none of the four measured rounds.

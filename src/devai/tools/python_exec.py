@@ -3,6 +3,10 @@
 This is *not* a sandbox: it runs with the user's permissions.  It is gated by
 DANGEROUS approval, a timeout, an output cap and stripped credentials, which is
 the right trade-off for a single-user local agent.
+
+The snippet file is deleted on success, on failure and after a timeout, and the
+whole process group is killed on timeout so a snippet that starts children cannot
+keep running in the background.
 """
 
 from __future__ import annotations
@@ -13,7 +17,7 @@ import sys
 from devai.errors import ApprovalDenied
 from devai.security.policy import Permission
 from devai.tools.base import Tool, ToolResult
-from devai.tools.shell import MAX_OUTPUT_CHARS, sanitized_env
+from devai.tools.shell import MAX_OUTPUT_CHARS, run_command
 
 MAX_CODE_CHARS = 40_000
 
@@ -42,29 +46,27 @@ class PythonExecTool(Tool):
         cache.mkdir(parents=True, exist_ok=True)
         script = cache / f"snippet-{secrets.token_hex(4)}.py"
         script.write_text(code, encoding="utf-8")
-
-        import subprocess
+        limit = max(1, int(timeout))
 
         try:
-            completed = subprocess.run(
+            code_, stdout, stderr, timed_out = run_command(
                 [sys.executable, str(script)],
-                cwd=str(self.context.project_root),
-                capture_output=True,
-                text=True,
-                timeout=max(1, timeout),
-                env=sanitized_env(),
+                cwd=self.context.project_root,
+                timeout=float(limit),
             )
-        except subprocess.TimeoutExpired:
-            return ToolResult.failure(f"snippet timed out after {timeout}s")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return ToolResult.failure(f"could not start python: {exc}")
+        finally:
+            # Success, failure and timeout all leave no snippet behind.
+            script.unlink(missing_ok=True)
 
-        body = (
-            completed.stdout + ("\n" + completed.stderr if completed.stderr.strip() else "")
-        ).strip()
+        if timed_out:
+            return ToolResult.failure(f"snippet timed out after {limit}s")
+
+        body = (stdout + ("\n" + stderr if stderr.strip() else "")).strip()
         if len(body) > MAX_OUTPUT_CHARS:
             body = body[:MAX_OUTPUT_CHARS] + "\n... [output truncated]"
-        header = f"python snippet (exit {completed.returncode})"
-        if completed.returncode == 0:
+        header = f"python snippet (exit {code_})"
+        if code_ == 0:
             return ToolResult.success(f"{header}\n{body}")
-        return ToolResult.failure(f"{header}\n{body}", exit_code=completed.returncode)
+        return ToolResult.failure(f"{header}\n{body}", exit_code=code_)

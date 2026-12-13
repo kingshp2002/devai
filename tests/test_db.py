@@ -87,3 +87,64 @@ def test_cascade_delete_removes_chunks(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
     finally:
         conn.close()
+
+
+def test_v1_document_table_is_migrated_to_a_root_scoped_key(tmp_path):
+    """A released v1 database has ``path UNIQUE``; opening it must rebuild the key."""
+    import sqlite3
+
+    from devai.db.connection import SCHEMA_VERSION, current_version, open_db
+
+    db_path = tmp_path / "old.db"
+    raw = sqlite3.connect(db_path)
+    raw.executescript(
+        """
+        CREATE TABLE documents (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            path TEXT NOT NULL UNIQUE,
+            root TEXT NOT NULL DEFAULT '',
+            language TEXT NOT NULL DEFAULT 'text',
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            mtime REAL NOT NULL DEFAULT 0,
+            sha256 TEXT NOT NULL DEFAULT '',
+            indexed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+        );
+        CREATE TABLE chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            ordinal INTEGER NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'code',
+            symbol TEXT NOT NULL DEFAULT '',
+            start_line INTEGER NOT NULL DEFAULT 0,
+            end_line INTEGER NOT NULL DEFAULT 0,
+            content TEXT NOT NULL DEFAULT '',
+            tokens INTEGER NOT NULL DEFAULT 0,
+            embedding BLOB,
+            embedding_provider TEXT NOT NULL DEFAULT '',
+            dim INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(document_id, ordinal)
+        );
+        INSERT INTO documents(path, root, language, sha256)
+            VALUES ('app.py', '/p/one', 'Python', 'x');
+        INSERT INTO chunks(document_id, ordinal, content) VALUES (1, 0, 'VALUE = 1');
+        PRAGMA user_version = 1;
+        """
+    )
+    raw.commit()
+    raw.close()
+
+    conn = open_db(db_path)
+    try:
+        assert current_version(conn) == SCHEMA_VERSION
+        assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 1
+        assert conn.execute("SELECT content FROM chunks").fetchone()[0] == "VALUE = 1"
+        # The new key allows the same relative path under a second root.
+        conn.execute(
+            "INSERT INTO documents(path, root, language, sha256)"
+            " VALUES ('app.py', '/p/two', 'Python', 'y')"
+        )
+        conn.commit()
+        roots = {row[0] for row in conn.execute("SELECT root FROM documents")}
+        assert roots == {"/p/one", "/p/two"}
+    finally:
+        conn.close()

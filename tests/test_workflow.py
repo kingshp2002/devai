@@ -657,14 +657,16 @@ def test_apply_reverts_every_file_when_a_write_fails(tmp_path, monkeypatch):
         }
     )
     prepared, _ = prepare_plan(plan, context)
-    real_write_text = type(tmp_path / "b.py").write_text
+    from devai.agent import edits as edits_module
 
-    def failing_write(self, text, *args, **kwargs):
-        if self.name == "b.py":
+    real_atomic_write = edits_module.atomic_write_text
+
+    def failing_write(target, text, *args, **kwargs):
+        if target.name == "b.py":
             raise OSError("disk full")
-        return real_write_text(self, text, *args, **kwargs)
+        return real_atomic_write(target, text, *args, **kwargs)
 
-    monkeypatch.setattr(type(tmp_path / "a.py"), "write_text", failing_write)
+    monkeypatch.setattr(edits_module, "atomic_write_text", failing_write)
 
     report = apply_prepared(prepared, context, grant=ApprovalGrant(plan_digest(prepared), "apply"))
 

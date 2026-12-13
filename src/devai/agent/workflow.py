@@ -46,6 +46,7 @@ from devai.agent.prompts import (
     EDIT_RETRY_PROMPT,
     PLAN_PROMPT,
     REPAIR_PROMPT,
+    untrusted_context,
 )
 from devai.agent.schemas import ImplementationPlan, schema_for
 from devai.agent.targeting import TargetDecision, resolve_targets
@@ -90,6 +91,27 @@ from devai.utils.tokens import estimate_tokens, truncate_to_tokens
 logger = logging.getLogger("devai.workflow")
 
 
+def _outcome_for(report: WorkflowReport) -> str:
+    """Map a final status to an explicit outcome for every early exit path."""
+    status = report.status
+    if status == "done":
+        return "completed" if report.verified else "verification_failed"
+    if status == "denied":
+        return "approval_denied"
+    if status == "no-edits":
+        return "no_changes"
+    if status == "dry-run":
+        return "dry_run"
+    text = report.error.lower()
+    if status == "error" and any(
+        word in text for word in ("timed out", "timeout", "exceeded")
+    ):
+        return "timeout"
+    if status == "failed":
+        return "verification_failed" if report.files_changed else "no_changes"
+    return "execution_error"
+
+
 def _one_line(exc: Exception, limit: int = 300) -> str:
     """Compress a (often multi-line) pydantic/JSON error into one prompt-safe line."""
     return " ".join(str(exc).split())[:limit]
@@ -114,7 +136,22 @@ def numbered_file(rel: str, text: str) -> str:
     return f"--- {rel}:1-{max(1, len(lines))} (full file, line numbers on the left) ---\n{body}"
 
 
+#: Coarse status kept for the API/UI.
 CHECK_STATUSES = ("done", "dry-run", "denied", "failed", "no-edits", "error")
+
+#: Explicit result of the run.  ``status`` says how the run ended; ``outcome``
+#: says what was actually achieved, so a generated answer can never be read as a
+#: successful code change.
+OUTCOMES = (
+    "completed",  # edits applied and verification ran and passed
+    "partially_completed",  # some files changed, verification incomplete
+    "verification_failed",  # edits applied, checks failed (or never ran)
+    "no_changes",  # nothing was written
+    "approval_denied",
+    "execution_error",
+    "timeout",
+    "dry_run",
+)
 
 Printer = Callable[[str], None]
 Progress = Callable[[str], None]
@@ -149,6 +186,10 @@ class WorkflowReport:
     seconds: float = 0.0
     peak_rss_mb: float = 0.0
     error: str = ""
+    #: True only when checks really ran and passed.
+    verified: bool = False
+    #: One of :data:`OUTCOMES` (filled in on every exit path).
+    outcome: str = ""
     context: dict[str, Any] = field(default_factory=dict)
 
     def add(self, name: str, status: str, detail: str = "", seconds: float = 0.0) -> None:
@@ -160,7 +201,9 @@ class WorkflowReport:
         return {
             "task": self.task,
             "status": self.status,
+            "outcome": self.outcome or self.status,
             "ok": self.ok,
+            "verified": self.verified,
             "plan": self.plan,
             "answer": self.answer,
             "diff": self.diff,
@@ -178,7 +221,10 @@ class WorkflowReport:
         }
 
     def as_text(self) -> str:
-        lines = [f"workflow: {self.status} ({'ok' if self.ok else 'not ok'})"]
+        label = self.status
+        if self.outcome and self.outcome != self.status:
+            label = f"{self.status}/{self.outcome}"
+        lines = [f"workflow: {label} ({'ok' if self.ok else 'not ok'})"]
         for step in self.steps:
             mark = {"ok": "ok", "fail": "FAIL", "skipped": "skip"}.get(step.status, step.status)
             first = step.detail.splitlines()[0][:160] if step.detail else ""
@@ -261,6 +307,10 @@ class CodingWorkflow:
             report.error = f"{type(exc).__name__}: {exc}"
             report.add("error", "fail", report.error)
 
+        if not report.outcome:
+            # Every path that returns early keeps its reason in ``status``; this
+            # maps that to an explicit outcome instead of guessing "done".
+            report.outcome = _outcome_for(report)
         report.seconds = time.perf_counter() - started
         report.prompt_tokens = self._prompt_tokens
         report.completion_tokens = self._completion_tokens
@@ -321,8 +371,10 @@ class CodingWorkflow:
         report.files_changed = [item.path for item in prepared]
         if dry_run:
             report.status = "dry-run"
+            report.outcome = "dry_run"
             report.ok = True
-            report.answer = "dry run: no files were written"
+            report.verified = False
+            report.answer = "dry run: no files were written, nothing was verified"
             report.add("approval", "skipped", "dry run")
             return
 
@@ -334,6 +386,7 @@ class CodingWorkflow:
             )
         except ApprovalDenied as exc:
             report.status = "denied"
+            report.outcome = "approval_denied"
             report.error = str(exc)
             report.add("approval", "fail", "not approved; nothing was written")
             return
@@ -355,6 +408,7 @@ class CodingWorkflow:
         )
         if not applied.ok:
             report.status = "failed"
+            report.outcome = "execution_error"
             report.error = "; ".join(applied.errors) or "nothing was applied"
             report.add("apply", "fail", applied.as_text())
             return
@@ -362,9 +416,13 @@ class CodingWorkflow:
 
         quality = self._verify(report, applied.applied + applied.created)
         repair_rounds = 0
-        last_signature = failure_signature(self._failure_text(quality)) if not quality.ok else ""
+        last_signature = (
+            failure_signature(self._failure_text(quality))
+            if quality.failed
+            else ""
+        )
 
-        while not quality.ok and repair_rounds < self.max_repairs:
+        while not quality.verified and repair_rounds < self.max_repairs:
             failure_text = self._failure_text(quality)
             signature = failure_signature(failure_text)
             if signature and signature == last_signature and repair_rounds > 0:
@@ -382,15 +440,17 @@ class CodingWorkflow:
             if repaired is None:
                 break
             quality = self._verify(report, repaired, label=f"re-verify {repair_rounds}")
-            if quality.ok:
+            if quality.verified:
                 report.add("repair", "ok", f"fixed after {repair_rounds} round(s)")
-        if not quality.ok and repair_rounds >= self.max_repairs:
+        if not quality.verified and repair_rounds >= self.max_repairs:
             report.add("repair", "skipped", f"no repair rounds left ({self.max_repairs})")
 
-        migrations_ok = self._migrations(report) if quality.ok else True
+        migrations_ok = self._migrations(report) if quality.verified else True
         report.checks = [check.to_dict() for check in quality.checks]
-        verified = quality.ok and migrations_ok
+        verified = quality.verified and migrations_ok
+        report.verified = verified
         report.status = "done" if verified else "failed"
+        report.outcome = "completed" if verified else "verification_failed"
         report.ok = verified
         if not verified and not self.keep_failed:
             self._rollback_failed(report, checkpoints, checkpoint.id)
@@ -790,7 +850,9 @@ class CodingWorkflow:
             report.error = "no code edit and no migration was created"
             return
         report.status = "done"
+        report.outcome = "completed"
         report.ok = True
+        report.verified = True
         report.error = ""
         report.answer = (
             "The model produced no code edit (the task was migration-only).\n"
@@ -929,7 +991,7 @@ class CodingWorkflow:
             task=report.task,
             summary=profile.summary_line(),
             memory=memory,
-            context=truncate_to_tokens(context_text, 1000),
+            context=untrusted_context(truncate_to_tokens(context_text, 1000)),
         )
         result = self._chat(
             [
@@ -972,6 +1034,9 @@ class CodingWorkflow:
             else ("the file named in the task")
         )
 
+        wrapped_context = (
+            untrusted_context(context_text) if context_text else "(no code retrieved)"
+        )
         for attempt in range(1, attempts + 1):
             if attempt == 1:
                 prompt = EDIT_PROMPT.format(
@@ -979,7 +1044,7 @@ class CodingWorkflow:
                     summary=report.steps[0].detail if report.steps else "",
                     memory=self._memory_text(),
                     dependencies=dependencies or "(none)",
-                    context=context_text or "(no code retrieved)",
+                    context=wrapped_context,
                     plan=plan or "(no plan)",
                     test_target=(
                         test_target.describe() if test_target else "(not a test-writing task)"
@@ -991,7 +1056,7 @@ class CodingWorkflow:
                 prompt = EDIT_RETRY_PROMPT.format(
                     task=report.task,
                     problems=reported or "- the reply was not a valid edit plan",
-                    context=context_text or "(no code retrieved)",
+                    context=wrapped_context,
                     test_target=(
                         test_target.describe() if test_target else "(not a test-writing task)"
                     ),
@@ -1051,6 +1116,7 @@ class CodingWorkflow:
             )
 
         report.status = "no-edits"
+        report.outcome = "no_changes"
         reasons = "\n".join(f"- {problem}" for problem in problems[:5])
         if parsed_any:
             report.error = "no edit passed validation; nothing was written"
@@ -1077,7 +1143,7 @@ class CodingWorkflow:
         prompt = REPAIR_PROMPT.format(
             task=report.task,
             failures=truncate_to_tokens(failures, 1200),
-            context=current,
+            context=untrusted_context(current, source="files changed by this task"),
         )
         result = self._chat(
             [
@@ -1248,6 +1314,11 @@ class CodingWorkflow:
             lines.append(
                 "The changes were rolled back because verification failed; "
                 "nothing from this run remains on disk."
+            )
+        if not quality.verified and not quality.failed:
+            lines.append(
+                "Verification did not run (the checks were skipped or not approved), "
+                "so this change is unverified."
             )
         failed = quality.failed
         if failed:

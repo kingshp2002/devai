@@ -124,8 +124,10 @@ def _window(
         buffer.append(line)
         buffer_lines += len(line) + 1
         if buffer_lines >= max_chars:
-            flush(start_line + offset + 1)
+            # Keep the last lines before flushing: the next window starts with
+            # them, so a symbol split across a boundary is still readable.
             tail = "\n".join(buffer[-2:]) if overlap_chars and buffer else ""
+            flush(start_line + offset + 1)
             if tail:
                 buffer = [tail]
                 buffer_lines = len(tail)

@@ -25,7 +25,7 @@ engine: `CodingWorkflow`, `OllamaClient`, `Retriever`, `MemoryStore`, `CodeSearc
 | POST | `/api/settings` | `{repairs?: 0..3, keep_failed?: bool}` | updated settings view |
 | GET | `/api/tasks` | `limit` | `{tasks: [history], active: [running]}` |
 | POST | `/api/tasks` | `{task, dry_run?}` | task state (`202`); one task at a time (`409`) |
-| GET | `/api/tasks/{id}` | — | task state: status, steps, diff, checks, report |
+| GET | `/api/tasks/{id}` | — | task state: status, steps, diff, checks, report. `report.verified` is true only when a check ran and passed; `report.outcome` names the result (`completed`, `verification_failed`, `no_changes`, `approval_denied`, `execution_error`, `timeout`, `dry_run`) |
 | GET | `/api/tasks/{id}/events` | `since` | SSE stream of workflow events |
 | POST | `/api/tasks/{id}/rollback` | `{force?}` | `{checkpoint, restored, ...}` |
 | GET | `/api/checkpoints` | — | `{checkpoints}` |

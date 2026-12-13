@@ -1,15 +1,22 @@
-"""Terminal execution with validation, approval, timeout and output caps."""
+"""Terminal execution with validation, approval, timeout and output caps.
+
+Commands are never handed to a shell.  :func:`devai.security.policy.split_command`
+turns one plain command into an argv list, that list is classified and approved,
+and the same list is what ``subprocess`` starts.  There is therefore no second
+interpreter that could disagree with the permission check.
+"""
 
 from __future__ import annotations
 
 import os
 import signal
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 from devai.errors import ApprovalDenied, SecurityError
 from devai.security.audit import AuditEvent
-from devai.security.policy import Permission
+from devai.security.policy import Permission, split_command
 from devai.tools.base import Tool, ToolResult
 
 MAX_OUTPUT_CHARS = 8000
@@ -28,17 +35,25 @@ def sanitized_env() -> dict[str, str]:
 
 
 def run_command(
-    command: str,
+    command: str | Sequence[str],
     *,
     cwd: Path,
     timeout: float,
-    use_shell: bool = True,
 ) -> tuple[int, str, str, bool]:
-    """Run a command; returns ``(returncode, stdout, stderr, timed_out)``."""
+    """Run one command without a shell; returns ``(code, stdout, stderr, timed_out)``.
+
+    A string is parsed with the same conservative parser the security policy uses,
+    so validated text and executed argv always match.  The child runs in its own
+    session and the whole process group is killed on timeout.
+    """
+    argv = split_command(command) if isinstance(command, str) else [str(part) for part in command]
+    if not argv:
+        raise ValueError("empty command")
     process = subprocess.Popen(
-        command if use_shell else command.split(),
-        shell=use_shell,
+        argv,
+        shell=False,
         cwd=str(cwd),
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -60,15 +75,16 @@ def run_command(
 class TerminalExecutorTool(Tool):
     name = "terminal"
     description = (
-        "Run a shell command in the project. Read-only commands run directly; "
-        "anything else needs approval. No sudo, no device writes."
+        "Run one plain command (no pipes, no redirection) in the project. "
+        "Read-only commands run directly; anything else needs approval. No sudo, "
+        "no device writes."
     )
     permission = Permission.EXEC
     args_hint = '{"command": "python -m pytest -q", "cwd": ".", "timeout": 120}'
 
     def run(self, command: str, cwd: str = ".", timeout: int | None = None) -> ToolResult:
         risk = self.context.policy.validate_command(command)
-        if risk.level == "blocked":
+        if risk.level == "blocked" or not risk.argv:
             self.context.audit.record(
                 AuditEvent(
                     action="command",
@@ -87,7 +103,7 @@ class TerminalExecutorTool(Tool):
                     Permission.EXEC,
                     "run command",
                     detail=risk.reason,
-                    command=command,
+                    command=risk.command_line,
                 )
             except ApprovalDenied as exc:
                 return ToolResult.failure(str(exc))
@@ -100,12 +116,15 @@ class TerminalExecutorTool(Tool):
             return ToolResult.failure(f"cwd is not a directory: {self.relative(workdir)}")
 
         limit = float(timeout or self.context.settings.command_timeout)
-        code, stdout, stderr, timed_out = run_command(command, cwd=workdir, timeout=limit)
+        limit = max(1.0, min(limit, 4 * float(self.context.settings.command_timeout)))
+        code, stdout, stderr, timed_out = run_command(
+            list(risk.argv), cwd=workdir, timeout=limit
+        )
         combined = (stdout + ("\n" + stderr if stderr.strip() else "")).strip()
         if len(combined) > MAX_OUTPUT_CHARS:
             combined = combined[:MAX_OUTPUT_CHARS] + "\n... [output truncated]"
         ok = code == 0 and not timed_out
-        header = f"$ {command}  (exit {code}{', timed out' if timed_out else ''})"
+        header = f"$ {risk.command_line}  (exit {code}{', timed out' if timed_out else ''})"
         body = f"{header}\n{combined}" if combined else header
         if ok:
             return ToolResult.success(body, exit_code=code, stdout=stdout[:MAX_OUTPUT_CHARS])

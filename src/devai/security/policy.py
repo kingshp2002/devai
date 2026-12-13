@@ -122,15 +122,93 @@ def is_secret_path(path: str | Path) -> bool:
 # -------------------------------------------------------------- commands ----
 @dataclass(slots=True)
 class CommandRisk:
-    """Classification of a shell command."""
+    """Classification of a shell command.
+
+    ``argv`` is the exact argument vector that will be executed.  The tool runs
+    this list with ``shell=False``, so the text the user approved and the process
+    that starts are the same thing: there is no shell left to reinterpret it.
+    """
 
     level: str  # "safe" | "approval" | "blocked"
     reason: str = ""
     permission: Permission = Permission.EXEC
+    argv: tuple[str, ...] | None = None
 
     @property
     def safe(self) -> bool:
         return self.level == "safe"
+
+    @property
+    def command_line(self) -> str:
+        """The argv as a single string, quoted for display and approval."""
+        return shlex.join(self.argv or ())
+
+
+#: Characters that make the shell interpret more than one plain command.
+_SHELL_OPERATORS = ";&|<>`"
+
+
+def _shell_syntax_problem(text: str) -> str:
+    """Reason why ``text`` is not one plain command, or ``""`` when it is.
+
+    This is a scanner, not a regular expression: it walks the string, skips
+    quoted regions and escapes, and rejects every construct whose meaning would
+    change once a shell sees it.  Anything ambiguous is refused instead of
+    guessed, so validation and execution can never disagree.
+    """
+    quote = ""
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if quote:
+            if char == "\\" and quote == '"':
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in "\"'":
+            quote = char
+            index += 1
+            continue
+        if char == "\\":
+            index += 2
+            continue
+        if char in "\n\r\x00":
+            return "multi-line commands are not supported; run one command at a time"
+        if char in _SHELL_OPERATORS:
+            return f"shell operator {char!r} is not supported; run one plain command"
+        if char in "()":
+            return f"shell grouping {char!r} is not supported"
+        if char == "$" and text[index : index + 2] in {"$(", "${"}:
+            return "shell expansion is not supported"
+        index += 1
+    if quote:
+        return "unbalanced quote in command"
+    return ""
+
+
+def split_command(command: str) -> list[str]:
+    """Parse one plain command into an argv list; raise ``ValueError`` otherwise.
+
+    Every caller that runs a model-proposed command must use this, so the argv it
+    executes is exactly the argv that was classified and approved.
+    """
+    text = command.strip()
+    if not text:
+        raise ValueError("empty command")
+    problem = _shell_syntax_problem(text)
+    if problem:
+        raise ValueError(problem)
+    try:
+        parts = shlex.split(text)
+    except ValueError as exc:
+        raise ValueError(f"unparsable command: {exc}") from exc
+    if not parts:
+        raise ValueError("empty command")
+    return parts
 
 
 #: Never allowed, even with user approval through this API.
@@ -174,14 +252,10 @@ NEEDS_APPROVAL: tuple[tuple[str, str], ...] = (
     (r"\bpython[3.]*\s+-c\b", "arbitrary python via -c"),
     (r"\bpython[3.]*\s+-m\s+pip\b", "dependency change"),
     (r"\bnc\b|\bnetcat\b|\bssh\b|\bscp\b|\brsync\b|\bftp\b", "network/remote access"),
-    (r"[`]|\$\(|\$\{", "shell command substitution"),
-    (
-        r"(^|[^|])\|\s*(?!\s*(grep|rg|head|tail|wc|sort|uniq|cut|less|more)\b)",
-        "pipe into a mutating command",
-    ),
-    (r"(?<![0-9&])>(?!>)\s*(?!/dev/null)\S", "output redirection"),
-    (r">>\s*(?!/dev/null)\S", "append redirection"),
-    (r"&&|\|\||;", "command chaining"),
+    # Pipes, redirection, chaining and command substitution are already refused
+    # by the scanner before classification, so they are not repeated here: these
+    # patterns run on the parsed argv, where ``grep 'a > b'`` is one argument and
+    # must not be read as a redirection.
     # ``.env`` is a file name, not the ``env`` command: require no dot before.
     (r"(?<![.\w])env\b|\bprintenv\b", "environment dump"),
 )
@@ -319,32 +393,56 @@ class SecurityPolicy:
 
     # --- commands ---------------------------------------------------------
     def validate_command(self, command: str) -> CommandRisk:
-        """Classify a shell command before it is executed."""
+        """Classify a shell command before it is executed.
+
+        The command is first reduced to an argv list (:func:`split_command`), and
+        the returned :class:`CommandRisk` carries that same list for execution.
+        Classification therefore looks at exactly what will run.
+        """
         text = command.strip()
         if not text:
             return CommandRisk("blocked", "empty command")
-        lowered = text.lower()
-        for pattern, reason in HARD_BLOCKED:
-            if re.search(pattern, lowered):
-                return CommandRisk("blocked", reason, Permission.DANGEROUS)
-        for pattern, reason in NEEDS_APPROVAL:
-            if re.search(pattern, lowered):
-                return CommandRisk("approval", reason, Permission.EXEC)
 
         try:
-            parts = shlex.split(text)
+            parts = split_command(text)
         except ValueError as exc:
-            return CommandRisk("blocked", f"unparsable command: {exc}")
-        if not parts:
-            return CommandRisk("blocked", "empty command")
+            return CommandRisk("blocked", str(exc))
 
-        if any(_looks_like_secret_argument(part) for part in parts[1:]):
-            return CommandRisk("blocked", "command touches a secret file", Permission.DANGEROUS)
+        argv = tuple(parts)
+        # Patterns run on the argv text, never on raw shell syntax.
+        lowered = " ".join(parts).lower()
+        for pattern, reason in HARD_BLOCKED:
+            if re.search(pattern, lowered):
+                return CommandRisk("blocked", reason, Permission.DANGEROUS, argv)
 
-        program = Path(parts[0]).name
-        args = parts[1:]
-        risk = self._classify_program(program, args)
-        return risk
+        # An explicit path would let a file outside the workspace act as a
+        # well-known read-only tool (``/tmp/x/ls`` classified as ``ls``).
+        program = parts[0]
+        if "/" in program or program.startswith("~") or program != Path(program).name:
+            return CommandRisk(
+                "blocked",
+                "executable paths are not allowed; use a command name",
+                Permission.DANGEROUS,
+                argv,
+            )
+        if "=" in program and program.split("=", 1)[0].isidentifier():
+            return CommandRisk(
+                "blocked",
+                "environment assignment is not supported",
+                Permission.EXEC,
+                argv,
+            )
+        if any(_looks_like_secret_argument(part) for part in parts):
+            return CommandRisk(
+                "blocked", "command touches a secret file", Permission.DANGEROUS, argv
+            )
+
+        for pattern, reason in NEEDS_APPROVAL:
+            if re.search(pattern, lowered):
+                return CommandRisk("approval", reason, Permission.EXEC, argv)
+
+        risk = self._classify_program(program, parts[1:])
+        return CommandRisk(risk.level, risk.reason, risk.permission, argv)
 
     def _classify_program(self, program: str, args: Sequence[str]) -> CommandRisk:
         if program == "git":
@@ -363,10 +461,6 @@ class SecurityPolicy:
                 return CommandRisk("safe", "ruff check")
             return CommandRisk("approval", "ruff would modify files")
         if program in SAFE_COMMANDS:
-            if program == "find" and any(
-                a in {"-exec", "-delete", "-execdir", "-ok"} for a in args
-            ):
-                return CommandRisk("approval", "find with side effects")
             return CommandRisk("safe", "read-only command")
         return CommandRisk("approval", f"{program} is not a known read-only command")
 

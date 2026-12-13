@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -76,7 +77,22 @@ class OllamaClient:
         self._owns_client = client is None
         self._client = client or httpx.Client(
             base_url=self.settings.ollama_host.rstrip("/"),
-            timeout=httpx.Timeout(self.settings.request_timeout, connect=5.0),
+            timeout=self._stream_timeout(),
+        )
+        self._version: str | None = None
+
+    def _stream_timeout(self) -> httpx.Timeout:
+        """Per-phase timeouts for a stream.
+
+        ``read`` bounds the silence between two chunks, so a hung generation is
+        aborted instead of blocking forever; the overall wall-clock limit is
+        enforced separately in :meth:`_chat_once`.
+        """
+        return httpx.Timeout(
+            connect=5.0,
+            read=self.settings.stream_idle_timeout,
+            write=60.0,
+            pool=10.0,
         )
 
     # --- lifecycle --------------------------------------------------------
@@ -95,7 +111,9 @@ class OllamaClient:
         time.sleep(delay)
 
     # --- introspection ----------------------------------------------------
-    def version(self) -> str:
+    def version(self, *, cached: bool = False) -> str:
+        if cached and self._version is not None:
+            return self._version
         try:
             response = self._client.get("/api/version", timeout=5.0)
             response.raise_for_status()
@@ -108,7 +126,25 @@ class OllamaClient:
                 f"Cannot reach Ollama at {self.settings.ollama_host}. "
                 "Start it with: scripts/ollama_serve.sh"
             ) from exc
-        return str(response.json().get("version", "unknown"))
+        self._version = str(response.json().get("version", "unknown"))
+        return self._version
+
+    def supports_json_schema(self) -> bool:
+        """Does this server accept a JSON Schema in ``format``?
+
+        Structured outputs (``format`` as an object) need Ollama 0.5 or newer.
+        An unreadable version is treated as "no", so the caller falls back to
+        ``format: \"json\"`` instead of assuming a capability that may not exist.
+        """
+        try:
+            raw = self.version(cached=True)
+        except LLMError:
+            return False
+        match = re.match(r"(\d+)\.(\d+)", raw)
+        if match is None:
+            return False
+        major, minor = int(match.group(1)), int(match.group(2))
+        return (major, minor) >= (0, 5)
 
     def is_running(self) -> bool:
         try:
@@ -146,7 +182,9 @@ class OllamaClient:
         """Download a model, streaming progress lines. Safe to re-run (idempotent)."""
         payload = {"model": name, "stream": True}
         try:
-            with self._client.stream("POST", "/api/pull", json=payload, timeout=None) as response:
+            with self._client.stream(
+                "POST", "/api/pull", json=payload, timeout=self._stream_timeout()
+            ) as response:
                 response.raise_for_status()
                 for line in response.iter_lines():
                     data = parse_stream_line(line)
@@ -194,15 +232,36 @@ class OllamaClient:
             "keep_alive": keep_alive or self.settings.keep_alive,
         }
         if fmt is not None:
+            if isinstance(fmt, dict) and not self.supports_json_schema():
+                # Never assume a capability: older servers only know "json" mode,
+                # and a schema they ignore would silently unconstrain the model.
+                logger.warning(
+                    "Ollama %s does not support JSON Schema format; using plain json mode",
+                    self._version or "version unknown",
+                )
+                fmt = "json"
             payload["format"] = fmt
         if tools:
             payload["tools"] = list(tools)
 
         last_error: Exception | None = None
         for attempt in range(1, self.settings.max_retries + 2):
+            # Tokens already shown to the caller cannot be taken back, so a stream
+            # that breaks after output starts is not retried (it would duplicate
+            # the text the user already saw).
+            emitted = {"chars": 0}
+
+            def _counted(text: str, _emitted: dict[str, int] = emitted) -> None:
+                _emitted["chars"] += len(text)
+                if on_token is not None:
+                    on_token(text)
+
             try:
                 result = self._chat_once(
-                    payload, model=model, on_token=on_token, requested_options=merged_options
+                    payload,
+                    model=model,
+                    on_token=_counted if on_token is not None else None,
+                    requested_options=merged_options,
                 )
                 result.attempts = attempt
                 return result
@@ -212,6 +271,11 @@ class OllamaClient:
                 raise
             except OllamaError as exc:
                 last_error = exc
+                if emitted["chars"]:
+                    raise OllamaError(
+                        f"stream interrupted after {emitted['chars']} characters; "
+                        f"not retried to avoid duplicate output ({exc})"
+                    ) from exc
                 if not _is_transient(exc) or attempt > self.settings.max_retries:
                     raise
                 logger.warning("transient LLM failure (attempt %d): %s", attempt, exc)
@@ -231,13 +295,21 @@ class OllamaClient:
         stats: dict[str, Any] = {}
         ttft: float | None = None
         started = time.perf_counter()
+        deadline = started + self.settings.request_timeout
 
         try:
-            with self._client.stream("POST", "/api/chat", json=payload, timeout=None) as response:
+            with self._client.stream(
+                "POST", "/api/chat", json=payload, timeout=self._stream_timeout()
+            ) as response:
                 if response.status_code >= 400:
                     body = b"".join(response.iter_bytes()).decode("utf-8", "replace")
                     raise OllamaError(f"Ollama HTTP {response.status_code}: {body[:300]}")
                 for line in response.iter_lines():
+                    if time.perf_counter() > deadline:
+                        raise OllamaTimeoutError(
+                            f"generation exceeded {self.settings.request_timeout:.0f}s; "
+                            "the stream was closed"
+                        )
                     data = parse_stream_line(line)
                     if data is None:
                         continue

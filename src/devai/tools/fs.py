@@ -12,11 +12,12 @@ import re
 from pathlib import Path
 from typing import Any
 
-from devai.errors import SecurityError
+from devai.errors import ApprovalDenied, SecurityError
 from devai.project.ignore import IgnoreRules, is_binary_path
 from devai.project.scanner import iter_project_files, read_text_file
 from devai.security.policy import Permission
 from devai.tools.base import Tool, ToolResult
+from devai.utils.atomic_io import atomic_write_text
 from devai.utils.tokens import truncate_to_tokens
 
 MAX_READ_BYTES = 200_000
@@ -203,7 +204,7 @@ class _WriteBase(Tool):
                 target, root=self.context.project_root, reason=reason
             )
         try:
-            target.write_text(new_text, encoding="utf-8")
+            atomic_write_text(target, new_text)
         except OSError as exc:
             return ToolResult.failure(f"cannot write {rel}: {exc}")
 
@@ -236,7 +237,10 @@ class FileWriteTool(_WriteBase):
             target = self._prepare(path)
         except (SecurityError, FileNotFoundError) as exc:
             return ToolResult.failure(str(exc))
-        return self._apply(target, content, reason=f"write {path}")
+        try:
+            return self._apply(target, content, reason=f"write {path}")
+        except ApprovalDenied as exc:  # a tool never raises
+            return ToolResult.failure(str(exc))
 
 
 class FileReplaceTool(_WriteBase):
@@ -264,7 +268,10 @@ class FileReplaceTool(_WriteBase):
             return ToolResult.failure(
                 f"`old` occurs {occurrences} times; include more context to make it unique"
             )
-        return self._apply(target, text.replace(old, new, 1), reason=f"replace {path}")
+        try:
+            return self._apply(target, text.replace(old, new, 1), reason=f"replace {path}")
+        except ApprovalDenied as exc:  # a tool never raises
+            return ToolResult.failure(str(exc))
 
 
 def _coerce_args(args: dict[str, Any]) -> dict[str, Any]:  # pragma: no cover - helper

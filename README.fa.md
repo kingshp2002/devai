@@ -74,7 +74,7 @@ cd ~/Documents/ai/devai
 python3.12 -m venv .venv
 .venv/bin/pip install -e ".[dev,bench]"   # bench برای تست‌های Django
 cp .env.example .env
-.venv/bin/python -m pytest          # همه تست‌ها (۲۵۶)
+.venv/bin/python -m pytest          # همه تست‌ها (۳۳۷)
 ```
 
 ## ۴. راه‌اندازی مدل محلی
@@ -207,7 +207,7 @@ devai/
 ├── web/              # فرانت React + TypeScript (Vite) و باندل ساخته‌شده
 ├── scripts/          # system_check، ollama_serve، benchmark مدل و کدنویسی
 ├── benchmarks/       # پروژه Django یک‌بارمصرف برای ارزیابی واقعی
-├── tests/            # ۲۵۶ تست pytest
+├── tests/            # ۳۳۷ تست pytest
 ├── docs/             # معماری، نقشه راه، انتخاب مدل، گردش‌کار گیت
 └── data/             # (git-ignored) DB، لاگ، گزارش، snapshot، checkpoint
 ```
@@ -236,3 +236,15 @@ devai/
 - فایل‌های ساخته‌شده فقط وقتی حذف می‌شوند که محتوای آن‌ها هنوز دقیقاً همان نوشته DevAI باشد.
 - commit فقط با تأیید صریح (`git_commit`) و فقط روی مسیرهای مشخص؛ هیچ‌گاه push نمی‌شود.
 - محدودیت زمان (timeout) و محیط پاک‌سازی‌شده (بدون کلیدها) برای اجرای کد.
+- **اجرای بدون shell**: دستور ابتدا با اسکنر نقل‌قول‌آگاه و `shlex.split` به argv تبدیل
+  می‌شود و همان argv با `shell=False` اجرا می‌شود؛ `;`، `|`، `>`، backtick، `$(`، `${`،
+  دستور چندخطی، مسیر مطلق اجرایی (`/tmp/x/ls`) و انتساب متغیر محیطی رد می‌شوند. پس
+  اعتبارسنجی و اجرا هرگز دو چیز متفاوت نیستند.
+- **محتوای پروژه داده است، نه دستور**: README، کد بازیابی‌شده و حافظه داخل
+  `<<<UNTRUSTED-PROJECT-DATA>>>` بسته می‌شوند و پرامپت سیستمی می‌گوید از آن‌ها پیروی
+  نکن. متن شبیه تزریق تشخیص داده و در audit نام‌گذاری می‌شود؛ اجازه فقط در پایتون صادر
+  می‌شود، پس هیچ متنی نمی‌تواند تأیید بگیرد.
+- **گزارش صادق**: `status=done` فقط وقتی است که یک check واقعاً اجرا و پاس شده باشد
+  (`QualityReport.verified`)؛ هر مسیر خروج یک `outcome` صریح دارد
+  (`completed`، `verification_failed`، `no_changes`، `approval_denied`،
+  `execution_error`، `timeout`، `dry_run`).

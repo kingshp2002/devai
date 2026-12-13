@@ -28,6 +28,7 @@ from devai.quality.checks import (
 )
 from devai.security.policy import is_secret_path
 from devai.tools.base import ToolContext
+from devai.utils.atomic_io import atomic_write_text
 
 
 @dataclass(slots=True)
@@ -564,13 +565,13 @@ def apply_prepared(
     done: list[PreparedEdit] = []
     for item in ready:
         try:
-            item.target.write_text(item.new_text, encoding="utf-8")
+            atomic_write_text(item.target, item.new_text)
         except OSError as exc:
             report.errors.append(f"{item.path}: write failed ({exc})")
             for previous in reversed(done):
                 try:
                     if previous.existed:
-                        previous.target.write_text(previous.old_text, encoding="utf-8")
+                        atomic_write_text(previous.target, previous.old_text)
                     else:
                         previous.target.unlink(missing_ok=True)
                 except OSError as restore_exc:  # pragma: no cover - disk failure

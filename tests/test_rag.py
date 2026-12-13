@@ -164,3 +164,58 @@ def test_retriever_handles_empty_query(store):
     store, embedder = store
     result = Retriever(store, embedder).search("   ")
     assert result.hits == []
+
+
+def test_same_relative_path_in_two_projects_keeps_both(tmp_path):
+    """Regression: ``path`` alone was unique, so indexing project B moved A's rows."""
+    from devai.rag.indexer import index_project
+    from devai.rag.store import VectorStore
+
+    project_a = tmp_path / "a"
+    project_b = tmp_path / "b"
+    for root in (project_a, project_b):
+        root.mkdir()
+        (root / "app.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+    (project_b / "app.py").write_text("def beta():\n    return 2\n", encoding="utf-8")
+    db = tmp_path / "vectors.db"
+    embedder = HashingEmbeddingProvider(dim=64)
+
+    with VectorStore(db, scope=str(project_a)) as store:
+        index_project(project_a, store=store, embedder=embedder)
+    with VectorStore(db, scope=str(project_b)) as store:
+        index_project(project_b, store=store, embedder=embedder)
+
+    with VectorStore(db, scope=str(project_a)) as store:
+        assert store.document_paths() == {"app.py"}
+        assert store.search(embedder.embed(["alpha"])[0], limit=3)
+    with VectorStore(db, scope=str(project_b)) as store:
+        assert store.document_paths() == {"app.py"}
+        hits = store.search(embedder.embed(["beta"])[0], limit=3)
+        assert hits and "beta" in hits[0].content
+
+
+def test_index_drops_chunks_when_a_file_becomes_unreadable(tmp_path):
+    from devai.rag.indexer import index_project
+    from devai.rag.store import VectorStore
+
+    (tmp_path / "notes.md").write_text("# Notes\n\nsome text\n", encoding="utf-8")
+    embedder = HashingEmbeddingProvider(dim=64)
+    with VectorStore(tmp_path / "vectors.db", scope=str(tmp_path)) as store:
+        first = index_project(tmp_path, store=store, embedder=embedder)
+        assert first.added == 1
+        assert store.document_paths() == {"notes.md"}
+
+        (tmp_path / "notes.md").write_bytes(b"\x00\x01\x02binary")
+        second = index_project(tmp_path, store=store, embedder=embedder)
+
+        assert second.removed == 1
+        assert store.document_paths() == set()
+        assert store.lexical_search("some text") == []
+
+
+def test_window_chunks_overlap_on_a_boundary():
+    source = "\n".join(f"value_{index} = {index}" for index in range(60)) + "\n"
+    chunks = chunk_file(source, language="text", max_chars=120, overlap_chars=20)
+    assert len(chunks) > 1
+    for earlier, later in zip(chunks, chunks[1:], strict=False):
+        assert earlier.end_line >= later.start_line
